@@ -240,24 +240,32 @@ export class Client {
         if (i !== winner) c.abort();
       });
 
-    return Promise.any([
-      this.httpClient
-        .request('GET', `${base}.well-known/smart-configuration`, { ...fetchOptions, signal: controllers[0].signal })
-        .then((r) => {
-          abortOthers(0);
-          return authFromWellKnown(r);
-        }),
-      this.capabilityStatement({ ...fetchOptions, signal: controllers[1].signal }).then((r) => {
-        abortOthers(1);
-        return authFromCapability(r);
-      }),
-      this.httpClient
-        .request('GET', `${base}.well-known/openid-configuration`, { ...fetchOptions, signal: controllers[2].signal })
-        .then((r) => {
-          abortOthers(2);
-          return authFromWellKnown(r);
-        }),
-    ]);
+    let sawEmptyResponse = false;
+    const resolveIfPresent = (winner: number, metadata: SmartAuthMetadata): SmartAuthMetadata => {
+      if (metadata.authorizeUrl || metadata.tokenUrl || metadata.registerUrl || metadata.manageUrl) {
+        abortOthers(winner);
+        return metadata;
+      }
+      sawEmptyResponse = true;
+      throw new Error('No SMART auth metadata in response');
+    };
+
+    try {
+      return await Promise.any([
+        this.httpClient
+          .request('GET', `${base}.well-known/smart-configuration`, { ...fetchOptions, signal: controllers[0].signal })
+          .then((r) => resolveIfPresent(0, authFromWellKnown(r))),
+        this.capabilityStatement({ ...fetchOptions, signal: controllers[1].signal }).then((r) =>
+          resolveIfPresent(1, authFromCapability(r)),
+        ),
+        this.httpClient
+          .request('GET', `${base}.well-known/openid-configuration`, { ...fetchOptions, signal: controllers[2].signal })
+          .then((r) => resolveIfPresent(2, authFromWellKnown(r))),
+      ]);
+    } catch (error) {
+      if (sawEmptyResponse) return {};
+      throw error;
+    }
   }
 
   /**
